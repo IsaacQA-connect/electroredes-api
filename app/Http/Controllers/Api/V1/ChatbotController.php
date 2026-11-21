@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\V1;
 
 use App\Http\Controllers\Controller;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -10,6 +11,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class ChatbotController extends Controller
 {
@@ -25,11 +27,27 @@ class ChatbotController extends Controller
 
         $userMessage = trim($request->input('message'));
 
-        // 1. Identificador de sesión automático
-        $sessionId = $request->input('session_id')
-            ?: 'guest_' . hash('sha256', $request->ip() . '|' . $request->userAgent());
-        $cacheKey = "electribot_session_{$sessionId}";
+        // 1. Detectar usuario logueado (Sanctum) o asignar sesión de invitado
+        $authUser = auth('sanctum')->user();
+        $customerProfile = null;
 
+        if ($authUser) {
+            $authUser->loadMissing('customer');
+            $c = $authUser->customer;
+            $customerProfile = [
+                'name'            => $c->name ?? $authUser->name,
+                'document_type'   => $c->document_type ?? 'DOC',
+                'document_number' => $c->document_number ?? null,
+                'phone'           => $c->phone ?? null,
+                'email'           => $authUser->email,
+            ];
+            $sessionId = "user_{$authUser->id}";
+        } else {
+            $sessionId = $request->input('session_id')
+                ?: 'guest_' . hash('sha256', $request->ip() . '|' . $request->userAgent());
+        }
+
+        $cacheKey = "electribot_session_{$sessionId}";
         $session = Cache::get($cacheKey, [
             'history'             => [],
             'unresolved_attempts' => 0,
@@ -37,10 +55,17 @@ class ChatbotController extends Controller
 
         // 2. Escudo Anti-Tokens: Respuesta instantánea para saludos puros (0 tokens)
         if (preg_match('/^(hola|buenos dias|buenas tardes|buenas noches|buenas|hey|que tal)[!.\s]*$/i', $userMessage)) {
+            $greeting = $customerProfile
+                ? "¡Hola {$customerProfile['name']}! Soy ElectriBOT de ELECTROREDES en Moquegua. ¿Qué producto, material eléctrico o cotización necesitas hoy?"
+                : "¡Hola! Soy ElectriBOT, asesor comercial de ELECTROREDES en Moquegua. ¿Qué producto, material eléctrico o cotización necesitas hoy?";
+
             return response()->json([
-                'reply'       => '¡Hola! Soy ElectriBOT, asesor comercial de ELECTROREDES en Moquegua. ¿Qué producto, material eléctrico o cotización necesitas hoy?',
-                'needs_human' => false,
-                'products'    => []
+                'reply'        => $greeting,
+                'needs_human'  => false,
+                'whatsapp_url' => null,
+                'quote_pdf_url'=> null,
+                'cart_action'  => null,
+                'products'     => []
             ]);
         }
 
@@ -53,33 +78,42 @@ class ChatbotController extends Controller
                 'reply'        => 'Para darte una solución exacta y revisar disponibilidad especial en almacén, te comunico directamente con uno de nuestros asesores comerciales en Moquegua.',
                 'needs_human'  => true,
                 'whatsapp_url' => $waUrl,
+                'quote_pdf_url'=> null,
+                'cart_action'  => null,
                 'products'     => []
             ]);
         }
 
-        $apiKey = config('services.gemini.key') ?: env('GEMINI_API_KEY');
+        $apiKey = config('services.gemini.key') ?? env('GEMINI_API_KEY');
         if (!$apiKey) {
             Log::error('GEMINI_API_KEY no configurada.');
             return $this->fallbackResponse($userMessage);
         }
 
-        // 4. System Prompt alineado al catálogo real y ahorro de tokens
+        // 4. Contexto de identidad y System Prompt
+        $identityRule = $customerProfile
+            ? "CLIENTE AUTENTICADO DETECTADO: Nombre='{$customerProfile['name']}', Documento='{$customerProfile['document_type']} {$customerProfile['document_number']}', Teléfono='{$customerProfile['phone']}'. REGLA DE IDENTIDAD: Antes de ejecutar 'generar_cotizacion_pdf', pregúntale si desea emitir la proforma a nombre de sus datos registrados ({$customerProfile['name']} - {$customerProfile['document_number']}) o si prefiere ingresar un nuevo RUC/DNI."
+            : "CLIENTE VISITANTE (NO LOGUEADO): Antes de ejecutar 'generar_cotizacion_pdf', pídele su DNI (8 dígitos) o RUC (11 dígitos) y su teléfono para validar sus datos con ApisPeru.";
+
         $systemInstruction = "Eres 'ElectriBOT', asesor técnico-comercial de ELECTROREDES en Moquegua (Dirección: {$this->storeAddress}, WhatsApp: 933437116).
+
+{$identityRule}
 
 OBJETIVOS COMERCIALES:
 1. Brindar asesoría técnica y comercial sobre los productos de la tienda (materiales eléctricos, ferretería eléctrica, equipos de cómputo/tecnología, librería y artículos del catálogo).
 2. Realizar cotizaciones preliminares multiplicando precio unitario por cantidad solicitada (precios en Soles S/).
-3. Calificar prospectos: si piden cotización formal o compra por volumen, solicita nombre, empresa/RUC y teléfono.
+3. Agregar productos al carrito mediante 'agregar_al_carrito' cuando el cliente lo solicite, usando el campo 'id' exacto del catálogo.
+4. Validar identidades nuevas (DNI/RUC) mediante 'consultar_documento_apisperu' y emitir proformas PDF formales mediante 'generar_cotizacion_pdf' cuando se confirmen productos, cantidades y cliente.
 
 REGLAS ESTRICTAS:
 - Responde SOLO consultas relacionadas con productos de ELECTROREDES, asesoría técnica de uso, cotizaciones, envíos, horarios o ubicación.
 - Ante temas ajenos (política, recetas, programación, chistes, tareas), responde en UNA oración: 'Solo puedo ayudarte con consultas y cotizaciones de productos en ELECTROREDES.'
-- Usa SIEMPRE la herramienta 'buscar_productos_catalogo' cuando pregunten por productos, marcas, precios o stock. Jamás inventes precios ni existencias.
+- Usa SIEMPRE 'buscar_productos_catalogo' cuando pregunten por productos, marcas, precios o stock. Jamás inventes precios, IDs ni existencias.
 - Revisa el campo 'stock_disponible' antes de confirmar disponibilidad: si es 0, indica que actualmente está agotado pero puede consultarse reposición por WhatsApp.
 - Si la consulta es muy amplia (ej. 'necesito cable'), muestra las opciones halladas y haz 1 pregunta breve para precisar (calibre, medida o modelo).
 - Sé claro, amable y conciso (máximo 4 a 5 oraciones).";
 
-        // 5. Declaración de Herramienta (Function Calling)
+        // 5. Declaración de Herramientas (Function Calling)
         $tools = [
             [
                 'functionDeclarations' => [
@@ -91,7 +125,7 @@ REGLAS ESTRICTAS:
                             'properties' => [
                                 'termino' => [
                                     'type'        => 'STRING',
-                                    'description' => 'Palabra clave principal del producto (ej: monitor, cable, termomagnetica, energia, router) o "general" si pide ver todo el catálogo.'
+                                    'description' => 'Palabra clave principal del producto (ej: monitor, cable, termomagnetica, energia, router) o general si pide ver todo el catálogo.'
                                 ],
                                 'marca' => [
                                     'type'        => 'STRING',
@@ -103,6 +137,65 @@ REGLAS ESTRICTAS:
                                 ]
                             ],
                             'required' => ['termino']
+                        ]
+                    ],
+                    [
+                        'name'        => 'agregar_al_carrito',
+                        'description' => 'Envía una orden al frontend Vue 3 para agregar uno o varios productos al carrito de compras.',
+                        'parameters'  => [
+                            'type'       => 'OBJECT',
+                            'properties' => [
+                                'items' => [
+                                    'type'  => 'ARRAY',
+                                    'items' => [
+                                        'type'       => 'OBJECT',
+                                        'properties' => [
+                                            'product_id' => ['type' => 'INTEGER', 'description' => 'ID numérico exacto del producto en el catálogo'],
+                                            'quantity'   => ['type' => 'INTEGER', 'description' => 'Cantidad solicitada']
+                                        ],
+                                        'required' => ['product_id', 'quantity']
+                                    ]
+                                ]
+                            ],
+                            'required' => ['items']
+                        ]
+                    ],
+                    [
+                        'name'        => 'consultar_documento_apisperu',
+                        'description' => 'Consulta un DNI (8 dígitos) o RUC (11 dígitos) en SUNAT/RENIEC mediante ApisPeru para validar el nombre o razón social del cliente.',
+                        'parameters'  => [
+                            'type'       => 'OBJECT',
+                            'properties' => [
+                                'numero_documento' => [
+                                    'type'        => 'STRING',
+                                    'description' => 'Número de DNI o RUC sin espacios.'
+                                ]
+                            ],
+                            'required' => ['numero_documento']
+                        ]
+                    ],
+                    [
+                        'name'        => 'generar_cotizacion_pdf',
+                        'description' => 'Genera el documento PDF de cotización formal y crea el enlace de cierre para WhatsApp del administrador.',
+                        'parameters'  => [
+                            'type'       => 'OBJECT',
+                            'properties' => [
+                                'cliente_nombre'    => ['type' => 'STRING', 'description' => 'Nombre completo o Razón Social confirmada'],
+                                'cliente_documento' => ['type' => 'STRING', 'description' => 'DNI o RUC del cliente'],
+                                'cliente_telefono'  => ['type' => 'STRING', 'description' => 'Número de celular del cliente'],
+                                'items' => [
+                                    'type'  => 'ARRAY',
+                                    'items' => [
+                                        'type'       => 'OBJECT',
+                                        'properties' => [
+                                            'product_id' => ['type' => 'INTEGER', 'description' => 'ID numérico exacto del producto'],
+                                            'quantity'   => ['type' => 'INTEGER', 'description' => 'Cantidad a cotizar']
+                                        ],
+                                        'required' => ['product_id', 'quantity']
+                                    ]
+                                ]
+                            ],
+                            'required' => ['cliente_nombre', 'items']
                         ]
                     ]
                 ]
@@ -117,9 +210,13 @@ REGLAS ESTRICTAS:
 
         $foundProducts = collect();
         $searchWasEmpty = false;
+        $cartAction = null;
+        $quotePdfUrl = null;
+        $whatsappUrl = null;
+        $needsHuman = false;
 
         try {
-            // Primera llamada a Gemini con respaldo automático entre modelos
+            // Primera llamada a Gemini con rotación automática entre modelos
             $data = $this->callGeminiWithFallback($apiKey, [
                 'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
                 'contents'          => $contents,
@@ -146,29 +243,80 @@ REGLAS ESTRICTAS:
                 }
             }
 
-            // 6. Ejecutar búsqueda en MySQL si Gemini invocó la herramienta
+            // 6. Ejecutar la herramienta invocada por Gemini
             if ($fnCall) {
+                $fnName = $fnCall['name'];
                 $args = $fnCall['args'] ?? [];
+                $fnResponsePayload = [];
 
-                $foundProducts = $this->searchProductsInDatabase(
-                    $args['termino'] ?? $userMessage,
-                    $args['marca'] ?? null,
-                    $args['categoria'] ?? null
-                );
+                switch ($fnName) {
+                    case 'buscar_productos_catalogo':
+                        $foundProducts = $this->searchProductsInDatabase(
+                            $args['termino'] ?? $userMessage,
+                            $args['marca'] ?? null,
+                            $args['categoria'] ?? null
+                        );
 
-                $searchWasEmpty = $foundProducts->isEmpty();
+                        $searchWasEmpty = $foundProducts->isEmpty();
 
-                // Payload ligero para Gemini (ahorra tokens omitiendo URLs de S3 e IDs internos)
-                $compactResults = $foundProducts->map(fn($p) => [
-                    'codigo'           => $p->code,
-                    'nombre'           => $p->name,
-                    'descripcion'      => $p->description,
-                    'marca'            => $p->brand_name ?? 'Genérico',
-                    'categoria'        => $p->category_name ?? 'General',
-                    'precio_soles'     => (float) $p->sale_price,
-                    'unidad'           => $this->formatSunatUnit($p->unit),
-                    'stock_disponible' => (float) $p->stock,
-                ])->values()->toArray();
+                        // Payload ligero para Gemini (incluye 'id' para carrito/cotización, omite URLs largas)
+                        $compactResults = $foundProducts->map(fn($p) => [
+                            'id'               => (int) $p->id,
+                            'codigo'           => $p->code,
+                            'nombre'           => $p->name,
+                            'descripcion'      => $p->description,
+                            'marca'            => $p->brand_name ?? 'Genérico',
+                            'categoria'        => $p->category_name ?? 'General',
+                            'precio_soles'     => (float) $p->sale_price,
+                            'unidad'           => $this->formatSunatUnit($p->unit),
+                            'stock_disponible' => (float) $p->stock,
+                        ])->values()->toArray();
+
+                        $fnResponsePayload = [
+                            'resultados' => empty($compactResults)
+                                ? 'Sin coincidencias en el catálogo.'
+                                : $compactResults
+                        ];
+                        break;
+
+                    case 'agregar_al_carrito':
+                        $cartAction = $this->prepareCartItems($args['items'] ?? []);
+                        $fnResponsePayload = [
+                            'status'    => 'ok',
+                            'agregados' => $cartAction['items']
+                        ];
+                        break;
+
+                    case 'consultar_documento_apisperu':
+                        $fnResponsePayload = $this->queryApisPeru($args['numero_documento'] ?? '');
+                        break;
+
+                    case 'generar_cotizacion_pdf':
+                        $quoteData = $this->generateQuotePdf(
+                            $args['items'] ?? [],
+                            $args['cliente_nombre'] ?? ($customerProfile['name'] ?? 'Cliente General'),
+                            $args['cliente_documento'] ?? ($customerProfile['document_number'] ?? ''),
+                            $args['cliente_telefono'] ?? ($customerProfile['phone'] ?? '')
+                        );
+
+                        if ($quoteData) {
+                            $quotePdfUrl = $quoteData['pdf_url'];
+                            $whatsappUrl = $quoteData['whatsapp_url'];
+                            $needsHuman = true;
+                            $fnResponsePayload = [
+                                'status'            => 'pdf_generado',
+                                'numero_cotizacion' => $quoteData['quote_number'],
+                                'total_soles'       => $quoteData['total'],
+                                'url_pdf'           => $quotePdfUrl
+                            ];
+                        } else {
+                            $fnResponsePayload = [
+                                'status'  => 'error',
+                                'mensaje' => 'No se pudieron validar los productos solicitados para generar el PDF.'
+                            ];
+                        }
+                        break;
+                }
 
                 $contents[] = $candidate;
                 $contents[] = [
@@ -176,18 +324,14 @@ REGLAS ESTRICTAS:
                     'parts' => [
                         [
                             'functionResponse' => [
-                                'name'     => 'buscar_productos_catalogo',
-                                'response' => [
-                                    'resultados' => empty($compactResults)
-                                        ? 'Sin coincidencias en el catálogo.'
-                                        : $compactResults
-                                ]
+                                'name'     => $fnName,
+                                'response' => $fnResponsePayload
                             ]
                         ]
                     ]
                 ];
 
-                // Segunda llamada a Gemini con resultados reales (incluyendo 'tools' requerido por v1beta)
+                // Segunda llamada a Gemini con resultados reales (incluyendo 'tools' y modo NONE requerido por v1beta)
                 $finalData = $this->callGeminiWithFallback($apiKey, [
                     'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
                     'contents'          => $contents,
@@ -207,7 +351,7 @@ REGLAS ESTRICTAS:
 
                 $finalParts = $finalData['candidates'][0]['content']['parts'] ?? [];
                 $botReply = collect($finalParts)->pluck('text')->filter()->implode("\n")
-                    ?: 'No pude procesar los datos del catálogo.';
+                    ?: 'Operación procesada correctamente.';
             } else {
                 $botReply = collect($parts)->pluck('text')->filter()->implode("\n")
                     ?: '¿En qué producto o cotización puedo ayudarte?';
@@ -216,7 +360,7 @@ REGLAS ESTRICTAS:
             // 7. Actualizar contador de intentos y memoria de sesión
             if ($searchWasEmpty) {
                 $session['unresolved_attempts'] += 1;
-            } elseif ($foundProducts->isNotEmpty()) {
+            } elseif ($foundProducts->isNotEmpty() || $cartAction || $quotePdfUrl) {
                 $session['unresolved_attempts'] = 0;
             }
 
@@ -227,14 +371,10 @@ REGLAS ESTRICTAS:
             Cache::put($cacheKey, $session, now()->addMinutes(30));
 
             $lowerMsg = mb_strtolower($userMessage);
-            $needsHuman = ($session['unresolved_attempts'] >= 3)
-                || str_contains($lowerMsg, 'asesor')
-                || str_contains($lowerMsg, 'humano')
-                || str_contains($lowerMsg, 'whatsapp');
-
-            $waUrl = $needsHuman
-                ? $this->buildWhatsappUrl("Hola ELECTROREDES, vengo del chat web. Consulta: {$userMessage}")
-                : null;
+            if (!$whatsappUrl && ($session['unresolved_attempts'] >= 3 || str_contains($lowerMsg, 'asesor') || str_contains($lowerMsg, 'humano') || str_contains($lowerMsg, 'whatsapp'))) {
+                $needsHuman = true;
+                $whatsappUrl = $this->buildWhatsappUrl("Hola ELECTROREDES, vengo del chat web. Consulta: {$userMessage}");
+            }
 
             if ($session['unresolved_attempts'] >= 3) {
                 $botReply .= "\n\nNo logré ubicar ese requerimiento exacto en el catálogo digital. Puedes continuar directamente con un asesor en WhatsApp para atención inmediata.";
@@ -242,14 +382,16 @@ REGLAS ESTRICTAS:
             }
 
             return response()->json([
-                'reply'        => trim($botReply),
-                'needs_human'  => $needsHuman,
-                'whatsapp_url' => $waUrl,
-                'attempts'     => $session['unresolved_attempts'],
-                'products'     => $foundProducts->values()
+                'reply'         => trim($botReply),
+                'needs_human'   => $needsHuman,
+                'whatsapp_url'  => $whatsappUrl,
+                'quote_pdf_url' => $quotePdfUrl,
+                'cart_action'   => $cartAction,
+                'attempts'      => $session['unresolved_attempts'],
+                'products'      => $foundProducts->values()
             ]);
 
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::error('Chatbot Exception: ' . $e->getMessage());
             return $this->fallbackResponse($userMessage);
         }
@@ -320,7 +462,7 @@ REGLAS ESTRICTAS:
             fn($w) => mb_strlen($w) >= 2 && !in_array($w, $stopAndGenericWords, true)
         ));
 
-        // Si el cliente hizo una pregunta general ("qué productos tienes", "catálogo", etc.)
+        // Si el cliente hizo una pregunta general (qué productos tienes, catálogo, etc.)
         if (empty($words) && empty($marca) && empty($categoria)) {
             return $this->baseProductQuery()
                 ->where('products.stock', '>', 0)
@@ -394,6 +536,142 @@ REGLAS ESTRICTAS:
             ->get();
     }
 
+    private function prepareCartItems(array $items): array
+    {
+        $resolved = [];
+        foreach ($items as $item) {
+            $product = DB::table('products')
+                ->where('id', $item['product_id'] ?? 0)
+                ->where('status', 1)
+                ->first();
+
+            if ($product && $product->stock > 0) {
+                $qty = max(1, min((int) ($item['quantity'] ?? 1), (int) $product->stock));
+                $resolved[] = [
+                    'product_id' => (int) $product->id,
+                    'code'       => $product->code,
+                    'name'       => $product->name,
+                    'sale_price' => (float) $product->sale_price,
+                    'unit'       => $product->unit,
+                    'image_path' => $product->image_path,
+                    'quantity'   => $qty,
+                ];
+            }
+        }
+        return ['type' => 'ADD_TO_CART', 'items' => $resolved];
+    }
+
+    private function queryApisPeru(string $docNumber): array
+    {
+        $doc = preg_replace('/\D/', '', $docNumber);
+        $token = config('services.apisperu.token') ?? env('APISPERU_TOKEN');
+
+        if (!$token) {
+            return ['success' => false, 'mensaje' => 'Token ApisPeru no configurado en el servidor.'];
+        }
+
+        try {
+            if (strlen($doc) === 8) {
+                $res = Http::timeout(10)->get("https://dniruc.apisperu.com/api/v1/dni/{$doc}?token={$token}");
+                if ($res->successful() && ($res->json('success') ?? true) && $res->json('nombres')) {
+                    $fullName = trim("{$res->json('nombres')} {$res->json('apellidoPaterno')} {$res->json('apellidoMaterno')}");
+                    return [
+                        'success'         => true,
+                        'tipo'            => 'DNI',
+                        'documento'       => $doc,
+                        'nombre_completo' => $fullName
+                    ];
+                }
+            } elseif (strlen($doc) === 11) {
+                $res = Http::timeout(10)->get("https://dniruc.apisperu.com/api/v1/ruc/{$doc}?token={$token}");
+                if ($res->successful() && $res->json('razonSocial')) {
+                    return [
+                        'success'         => true,
+                        'tipo'            => 'RUC',
+                        'documento'       => $doc,
+                        'nombre_completo' => $res->json('razonSocial'),
+                        'estado'          => $res->json('estado'),
+                        'condicion'       => $res->json('condicion'),
+                    ];
+                }
+            }
+        } catch (Throwable $e) {
+            Log::error('ApisPeru Error: ' . $e->getMessage());
+        }
+
+        return ['success' => false, 'mensaje' => 'No se pudo validar el documento en SUNAT/RENIEC. Solicita el nombre manualmente.'];
+    }
+
+    private function generateQuotePdf(array $items, string $clientName, string $clientDoc, string $clientPhone): ?array
+    {
+        $quoteItems = [];
+        $total = 0;
+
+        foreach ($items as $item) {
+            $product = DB::table('products')->where('id', $item['product_id'] ?? 0)->first();
+            if ($product) {
+                $qty = max(1, (int) ($item['quantity'] ?? 1));
+                $unitPrice = (float) $product->sale_price;
+                $lineTotal = $unitPrice * $qty;
+                $total += $lineTotal;
+
+                $quoteItems[] = [
+                    'code'       => $product->code,
+                    'name'       => $product->name,
+                    'unit'       => $this->formatSunatUnit($product->unit),
+                    'quantity'   => $qty,
+                    'unit_price' => $unitPrice,
+                    'subtotal'   => $lineTotal,
+                ];
+            }
+        }
+
+        if (empty($quoteItems)) {
+            return null;
+        }
+
+        $subtotal = $total / 1.18;
+        $igv = $total - $subtotal;
+        $quoteNumber = 'COT-' . date('Ymd') . '-' . rand(100, 999);
+        $cleanDoc = preg_replace('/\D/', '', $clientDoc);
+        $docType = strlen($cleanDoc) === 11 ? 'RUC' : (strlen($cleanDoc) === 8 ? 'DNI' : 'DOC');
+
+        $pdf = Pdf::loadView('pdf.cotizacion_bot', [
+            'quoteNumber' => $quoteNumber,
+            'date'        => now()->format('d/m/Y H:i'),
+            'client'      => [
+                'name'            => $clientName,
+                'document_type'   => $docType,
+                'document_number' => $clientDoc,
+                'phone'           => $clientPhone,
+            ],
+            'items'       => $quoteItems,
+            'subtotal'    => $subtotal,
+            'igv'         => $igv,
+            'total'       => $total,
+        ]);
+
+        // Guardar directamente en public/quotes para evitar restricciones de symlink en Hostinger
+        $directory = public_path('quotes');
+        if (!file_exists($directory)) {
+            mkdir($directory, 0755, true);
+        }
+
+        $fileName = "{$quoteNumber}.pdf";
+        file_put_contents("{$directory}/{$fileName}", $pdf->output());
+        $pdfUrl = asset("quotes/{$fileName}");
+
+        $docLabel = $clientDoc ? " ({$docType}: {$clientDoc})" : '';
+        $waMessage = "Hola ELECTROREDES, deseo cerrar mi cotización *{$quoteNumber}* a nombre de *{$clientName}*{$docLabel} por un total de *S/ " . number_format($total, 2) . "*.\n\nDescargar PDF aquí: {$pdfUrl}";
+
+        return [
+            'quote_number' => $quoteNumber,
+            'total'        => number_format($total, 2),
+            'pdf_url'      => $pdfUrl,
+            'whatsapp_url' => $this->buildWhatsappUrl($waMessage),
+        ];
+    }
+
     private function formatSunatUnit(?string $unit): string
     {
         return match (strtoupper((string) $unit)) {
@@ -422,18 +700,22 @@ REGLAS ESTRICTAS:
 
         if ($directProducts->isNotEmpty()) {
             return response()->json([
-                'reply'        => 'Encontré estas opciones disponibles en nuestro catálogo de ELECTROREDES. Si necesitas una cotización formal o asesoría técnica, puedes escribirnos directo por WhatsApp:',
-                'needs_human'  => false,
-                'whatsapp_url' => $this->buildWhatsappUrl("Hola ELECTROREDES, consulto por: {$userMessage}"),
-                'products'     => $directProducts->values()
+                'reply'         => 'Encontré estas opciones disponibles en nuestro catálogo de ELECTROREDES. Si necesitas una cotización formal o asesoría técnica, puedes escribirnos directo por WhatsApp:',
+                'needs_human'   => false,
+                'whatsapp_url'  => $this->buildWhatsappUrl("Hola ELECTROREDES, consulto por: {$userMessage}"),
+                'quote_pdf_url' => null,
+                'cart_action'   => null,
+                'products'      => $directProducts->values()
             ], 200);
         }
 
         return response()->json([
-            'reply'        => 'En este momento nuestro asistente IA tiene alta demanda. Puedes comunicarte directamente con un asesor comercial en Moquegua por WhatsApp:',
-            'needs_human'  => true,
-            'whatsapp_url' => $this->buildWhatsappUrl("Hola ELECTROREDES, necesito ayuda con: {$userMessage}"),
-            'products'     => []
+            'reply'         => 'En este momento nuestro asistente IA tiene alta demanda. Puedes comunicarte directamente con un asesor comercial en Moquegua por WhatsApp:',
+            'needs_human'   => true,
+            'whatsapp_url'  => $this->buildWhatsappUrl("Hola ELECTROREDES, necesito ayuda con: {$userMessage}"),
+            'quote_pdf_url' => null,
+            'cart_action'   => null,
+            'products'      => []
         ], 200);
     }
 }
