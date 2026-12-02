@@ -63,6 +63,13 @@ class OrderResource extends JsonResource
 
             'created_at'      => $this->created_at?->format('Y-m-d H:i:s'),
             'updated_at'      => $this->updated_at?->format('Y-m-d H:i:s'),
+
+            'delivery_type'      => $this->delivery_type,
+            'logistics_status'   => is_object($this->logistics_status)
+                ? ($this->logistics_status->value ?? $this->logistics_status)
+                : $this->logistics_status,
+            'delivery_proof_url' => $this->delivery_proof_path,
+            'delivered_at'       => $this->delivered_at?->format('Y-m-d H:i:s'),
         ];
     }
 }

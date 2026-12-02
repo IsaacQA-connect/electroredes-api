@@ -151,6 +151,8 @@ Route::prefix('v1')->group(function () {
         Route::get('orders/{order}/download-pdf', [OrderController::class, 'downloadPdf']);
         Route::get('orders/{order}/download-xml', [OrderController::class, 'downloadXml']);
         Route::apiResource('orders', OrderController::class);
+        Route::patch('/orders/{order}/logistics', [OrderLogisticsController::class, 'update']);
+        Route::post('/orders/{order}/logistics', [OrderLogisticsController::class, 'update']);
 
         // Proveedores
         Route::apiResource('suppliers', SupplierController::class);

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\OrderStatus;
+use App\Enums\LogisticsStatus;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -30,6 +31,12 @@ class Order extends Model
         'invoice_number',
         'pdf_url',
         'xml_url',
+        'delivery_type',
+        'logistics_status',
+        'picked_by',
+        'delivered_by',
+        'delivery_proof_path',
+        'delivered_at',
     ];
 
     protected $casts = [
@@ -38,6 +45,8 @@ class Order extends Model
         'discount'   => 'decimal:2',
         'total'      => 'decimal:2',
         'status'     => OrderStatus::class,
+        'logistics_status' => LogisticsStatus::class,
+        'delivered_at' => 'datetime',
     ];
 
     public function customer(): BelongsTo
@@ -65,6 +74,24 @@ class Order extends Model
         return $this->hasMany(OrderReturn::class);
     }
 
+    public function pickedBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'picked_by');
+    }
+
+    public function deliveredBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'delivered_by');
+    }
+
+    public function getDeliveryProofUrlAttribute(): ?string
+    {
+        if (!$this->delivery_proof_path) {
+            return null;
+        }
+
+        return \Illuminate\Support\Facades\Storage::disk('public')->url($this->delivery_proof_path);
+    }
     /**
      * Relación con la Factura / Comprobante SUNAT
      */
