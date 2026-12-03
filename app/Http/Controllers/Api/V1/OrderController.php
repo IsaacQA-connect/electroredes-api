@@ -95,7 +95,7 @@ class OrderController extends Controller
         $user = $request->user();
         $roleName = is_object($user?->role) ? $user->role->name : $user?->role;
 
-        if (strtoupper($roleName ?? '') !== 'ADMIN') {
+        if (strtoupper($roleName ?? '') !== 'ADMINISTRADOR') {
             $isOwner = $order->user_id === $user?->id ||
                        ($user?->customer && $order->customer_id === $user->customer->id);
 
