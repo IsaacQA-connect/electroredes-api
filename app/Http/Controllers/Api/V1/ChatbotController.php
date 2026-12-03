@@ -616,7 +616,7 @@ REGLAS ESTRICTAS:
     private function queryApisPeru(string $documento): array
     {
         $doc = preg_replace('/\D/', '', $documento);
-        $token = config('services.apisperu.token') ?: env('APISPERU_LOOKUP_TOKEN');
+        $token = config('services.apisperu.APISPERU_LOOKUP_TOKEN') ?: env('APISPERU_LOOKUP_TOKEN');
 
         if (empty($token)) {
             \Log::warning('ApisPeru: Token no configurado en .env');
