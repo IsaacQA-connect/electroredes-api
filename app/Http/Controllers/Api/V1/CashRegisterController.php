@@ -122,16 +122,15 @@ class CashRegisterController extends Controller
             ], 403);
         }
 
-        $query = CashRegister::with([
+        //Cada usuario (ADMINISTRADOR o VENDEDOR) consulta solo su propia caja abierta
+        $cashRegister = CashRegister::with([
             'user',
             'movements' => fn ($q) => $q->with('user')->latest('id'),
-        ])->where('status', 'OPEN');
-
-        if ($this->isSeller($user)) {
-            $query->where('user_id', $user->id);
-        }
-
-        $cashRegister = $query->latest('id')->first();
+        ])
+            ->where('status', 'OPEN')
+            ->where('user_id', $user->id)
+            ->latest('id')
+            ->first();
 
         if (!$cashRegister) {
             return response()->json([
