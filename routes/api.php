@@ -159,6 +159,8 @@ Route::prefix('v1')->group(function () {
         Route::apiResource('suppliers', SupplierController::class);
 
         // Control de Cajas
+        Route::get('/cash-registers', [CashRegisterController::class, 'index']);
+        Route::get('/cash-registers/{cashRegister}', [CashRegisterController::class, 'show']);
         Route::get('cash-registers/current', [CashRegisterController::class, 'current']);
         Route::post('cash-registers/open', [CashRegisterController::class, 'open']);
         Route::post('cash-registers/{cashRegister}/close', [CashRegisterController::class, 'close']);

@@ -17,6 +17,50 @@ class CashRegisterController extends Controller
         protected CashRegisterService $cashRegisterService
     ) {}
 
+    public function index(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $roleName = is_object($user?->role) ? $user->role->name : $user?->role;
+
+        $query = CashRegister::with([
+            'user',
+            'movements' => fn ($q) => $q->latest('id'),
+        ]);
+
+        if (strtoupper((string) $roleName) !== 'ADMIN') {
+            $query->where('user_id', $user->id);
+        }
+
+        $registers = $query->latest('id')->get();
+
+        return response()->json([
+            'status' => true,
+            'data'   => $registers,
+        ], 200);
+    }
+
+    public function show(Request $request, CashRegister $cashRegister): JsonResponse
+    {
+        $user = $request->user();
+        $roleName = is_object($user?->role) ? $user->role->name : $user?->role;
+
+        if (strtoupper((string) $roleName) !== 'ADMIN' && $cashRegister->user_id !== $user->id) {
+            return response()->json([
+                'message' => 'No autorizado para ver este registro de caja.',
+            ], 403);
+        }
+
+        $cashRegister->load([
+            'user',
+            'movements' => fn ($q) => $q->latest('id'),
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'data'   => $cashRegister,
+        ], 200);
+    }
+
     public function current(Request $request)
     {
         // Buscar solo cajas con estado OPEN del usuario (o generales según tu lógica)
