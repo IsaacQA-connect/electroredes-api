@@ -49,14 +49,17 @@ class ChatbotController extends Controller
         }
 
         $cacheKey = "electribot_session_{$sessionId}";
-        $session = Cache::get($cacheKey, [
+        $cachedSession = Cache::get($cacheKey, []);
+        if (!is_array($cachedSession)) {
+            $cachedSession = [];
+        }
+
+        $session = array_merge([
             'history'             => [],
             'unresolved_attempts' => 0,
             'quote_items'         => [],
             'client_data'         => $customerProfile,
-        ]);
-
-        $session = array_merge($defaultSession, Cache::get($cacheKey, []));
+        ], $cachedSession);
 
         // Si el usuario se logueó en medio de la sesión y antes no tenía datos, actualizarlos
         if (empty($session['client_data']) && !empty($customerProfile)) {
