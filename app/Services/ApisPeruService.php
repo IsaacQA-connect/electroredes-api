@@ -22,7 +22,7 @@ class ApisPeruService
      */
     public function buildPayload(Invoice $invoice): array
     {
-        $invoice->loadMissing('details');
+        $invoice->loadMissing('details.product');
 
         $clientDocType   = (string) ($invoice->client_doc_type ?? '0');
         $clientDocNumber = ($clientDocType === '0' || empty($invoice->client_doc_number) || $invoice->client_doc_number === '0')
@@ -148,6 +148,10 @@ class ApisPeruService
     private function mapDetails(Invoice $invoice): array
     {
         return $invoice->details->map(function ($detail) {
+            $productCode = $detail->product_code
+            ?? $detail->product?->code
+            ?? $detail->product?->sku
+            ?? '';
             $unitPrice   = round((float) $detail->unit_price, 2);
             $quantity    = (float) $detail->quantity;
             $totalItem   = round($unitPrice * $quantity, 2);
@@ -157,9 +161,9 @@ class ApisPeruService
             $igvItem       = round($totalItem - $valorVenta, 2);
 
             return [
-                'codProducto'       => (string) $detail->product_code,
-                'unidad'            => $detail->unit_code ?? 'NIU',
-                'descripcion'       => $detail->product_name ?? 'Producto',
+                'codProducto'       => (string) $productCode,
+                'unidad'            => $detail->unit_code ?? $detail->product?->unit ?? 'NIU',
+                'descripcion'       => $detail->product_name ?? $detail->product?->name ?? 'Producto',
                 'cantidad'          => $quantity,
                 'mtoValorUnitario'  => $valorUnitario,
                 'mtoPrecioUnitario' => $unitPrice,
