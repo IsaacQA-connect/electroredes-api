@@ -36,6 +36,7 @@ Route::prefix('v1')->group(function () {
     Route::get('categories/{category}', [CategoryController::class, 'show'])->whereNumber('category');
     Route::get('/brands', [BrandController::class, 'index']);
     Route::post('/brands', [BrandController::class, 'store']);
+    Route::patch('/brands/{brand}/status', [BrandController::class, 'toggleStatus']);
     Route::post('payments/webhook', [PaymentController::class, 'handleWebhook']);
     Route::get('/auth/{provider}/redirect', [SocialAuthController::class, 'redirectToProvider']);
     Route::get('/auth/{provider}/callback', [SocialAuthController::class, 'handleProviderCallback']);
