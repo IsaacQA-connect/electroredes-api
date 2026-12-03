@@ -3,7 +3,7 @@
 namespace App\Services;
 
 use App\Models\CashRegister;
-use App\Models\CashRegisterMovement;
+use App\Models\CashMovement;
 use App\Models\Invoice;
 use App\Models\InvoiceDetail;
 use App\Models\Order;
@@ -236,17 +236,34 @@ class InvoiceService
 
             // 5. Caja Chica (solo si no viene ya registrada desde OrderService)
             if (empty($data['skip_inventory_and_cash'])) {
-                $activeRegister = CashRegister::where('status', 'OPEN')->latest()->first();
-                if ($activeRegister && $paymentMethod === 'CASH') {
-                    CashRegisterMovement::create([
-                        'cash_register_id' => $activeRegister->id,
-                        'user_id'          => $user->id,
-                        'type'             => 'INFLOW',
-                        'amount'           => $invoice->total,
-                        'description'      => "Venta {$invoice->series}-{$number} ({$invoice->client_name})",
-                        'reference_type'   => 'INVOICE',
-                        'reference_id'     => $invoice->id,
-                    ]);
+                $activeRegister = CashRegister::where('status', 'OPEN')->latest('id')->first();
+                $isCash = in_array(strtoupper((string) $paymentMethod), ['CASH', 'EFECTIVO'], true);
+
+                if ($activeRegister && $isCash) {
+                    $alreadyRegistered = !empty($data['order_id']) && CashMovement::where('cash_register_id', $activeRegister->id)
+                        ->where('type', 'INFLOW')
+                        ->where(function ($q) use ($data, $invoice) {
+                            $q->where(function ($sub) use ($data) {
+                                $sub->whereIn('reference_type', ['order', 'ORDER'])
+                                    ->where('reference_id', $data['order_id']);
+                            })->orWhere(function ($sub) use ($invoice) {
+                                $sub->whereIn('reference_type', ['invoice', 'INVOICE'])
+                                    ->where('reference_id', $invoice->id);
+                            });
+                        })
+                        ->exists();
+
+                    if (!$alreadyRegistered) {
+                        CashMovement::create([
+                            'cash_register_id' => $activeRegister->id,
+                            'user_id'          => $user->id,
+                            'type'             => 'INFLOW',
+                            'amount'           => $invoice->total,
+                            'description'      => "Venta {$invoice->series}-{$number} ({$invoice->client_name})",
+                            'reference_type'   => 'invoice',
+                            'reference_id'     => $invoice->id,
+                        ]);
+                    }
                 }
             }
 

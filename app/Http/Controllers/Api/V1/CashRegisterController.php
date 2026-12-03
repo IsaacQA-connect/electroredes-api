@@ -24,7 +24,7 @@ class CashRegisterController extends Controller
 
         $query = CashRegister::with([
             'user',
-            'movements' => fn ($q) => $q->latest('id'),
+            'movements' => fn ($q) => $q->with('user')->latest('id'),
         ]);
 
         if (strtoupper((string) $roleName) !== 'ADMIN') {
@@ -52,7 +52,7 @@ class CashRegisterController extends Controller
 
         $cashRegister->load([
             'user',
-            'movements' => fn ($q) => $q->latest('id'),
+            'movements' => fn ($q) => $q->with('user')->latest('id'),
         ]);
 
         return response()->json([
@@ -63,21 +63,23 @@ class CashRegisterController extends Controller
 
     public function current(Request $request)
     {
-        // Buscar solo cajas con estado OPEN del usuario (o generales según tu lógica)
-        $cashRegister = CashRegister::with(['user', 'movements'])
+        $cashRegister = CashRegister::with([
+            'user',
+            'movements' => fn ($q) => $q->with('user')->latest('id'),
+        ])
             ->where('status', 'OPEN')
-            ->latest()
+            ->latest('id')
             ->first();
 
         if (!$cashRegister) {
             return response()->json([
                 'message' => 'No hay una caja abierta actualmente',
-                'data' => null
-            ], 200); // Retornar 200 con data null facilita el manejo en Vue
+                'data'    => null,
+            ], 200);
         }
 
         return response()->json([
-            'data' => $cashRegister
+            'data' => $cashRegister,
         ]);
     }
 
@@ -91,32 +93,19 @@ class CashRegisterController extends Controller
         ], 201);
     }
 
-    public function close(Request $request, $id)
+    public function close(Request $request, CashRegister $cashRegister): JsonResponse
     {
-        // 1. Validar que llegue 'actual_balance'
-        $request->validate([
+        $validated = $request->validate([
             'actual_balance' => 'required|numeric|min:0',
-            'notes' => 'nullable|string',
+            'notes'          => 'nullable|string|max:500',
         ]);
 
-        $cashRegister = CashRegister::findOrFail($id);
-
-        // 2. Verificar que no esté cerrada ya
-        if ($cashRegister->status === 'CLOSED') {
-            return response()->json(['message' => 'La caja ya se encuentra cerrada.'], 400);
-        }
-
-        // 3. Actualizar la caja (MANTENIENDO el user_id original)
-        $cashRegister->update([
-            'actual_balance' => $request->actual_balance,
-            'notes' => $request->notes,
-            'status' => 'CLOSED',
-            'closed_at' => now(),
-        ]);
+        $updated = $this->cashRegisterService->close($cashRegister, $validated);
+        $updated->load(['user', 'movements' => fn ($q) => $q->with('user')->latest('id')]);
 
         return response()->json([
             'message' => 'Caja cerrada exitosamente.',
-            'data' => $cashRegister
+            'data'    => $updated,
         ]);
     }
 
