@@ -56,6 +56,13 @@ class ChatbotController extends Controller
             'client_data'         => $customerProfile,
         ]);
 
+        $session = array_merge($defaultSession, Cache::get($cacheKey, []));
+
+        // Si el usuario se logueó en medio de la sesión y antes no tenía datos, actualizarlos
+        if (empty($session['client_data']) && !empty($customerProfile)) {
+            $session['client_data'] = $customerProfile;
+        }
+
         // Sincronizar carrito enviado desde Vue 3 si tiene productos
         $incomingCart = $request->input('cart_items', []);
         if (!empty($incomingCart)) {
@@ -108,7 +115,7 @@ class ChatbotController extends Controller
             ? "PRODUCTOS ACTUALES EN CARRITO/COTIZACIÓN DEL CLIENTE: " . json_encode($session['quote_items'], JSON_UNESCAPED_UNICODE)
             : "CARRITO ACTUAL: Vacío (si el cliente pide cotizar sin haber elegido productos, primero búscalos y agrégalos).";
 
-        $confirmedClient = $session['client_data']
+        $confirmedClient = !empty($session['client_data'])
             ? "DATOS DE CLIENTE EN SESIÓN: " . json_encode($session['client_data'], JSON_UNESCAPED_UNICODE)
             : "DATOS DE CLIENTE: Aún no registrados.";
 
