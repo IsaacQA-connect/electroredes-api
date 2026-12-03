@@ -33,14 +33,10 @@ class CategoryService
         return $category->refresh();
     }
 
-    public function changeStatus(
-        Category $category,
-        bool $status
-    ): Category {
-        $category->update([
-            'status' => $status,
-        ]);
+    public function changeStatus(Category $category, bool $status): Category
+    {
+        $category->update(['status' => $status]);
 
-        return $category->refresh();
+        return $category->fresh();
     }
 }
