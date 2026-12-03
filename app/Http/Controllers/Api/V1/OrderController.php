@@ -29,7 +29,7 @@ class OrderController extends Controller
         // 2. Si no es administrador, filtrar únicamente sus órdenes
         $roleName = is_object($user?->role) ? $user->role->name : $user?->role;
 
-        if (strtoupper($roleName ?? '') !== 'ADMIN') {
+        if (strtoupper($roleName ?? '') !== 'ADMINISTRADOR') {
             $query->where(function ($q) use ($user) {
                 $q->where('user_id', $user->id);
                 if ($user->customer) {
@@ -164,7 +164,7 @@ class OrderController extends Controller
         $roleName = is_object($user?->role) ? $user->role->name : $user?->role;
 
         // Validar permisos de acceso
-        if ($user && strtoupper($roleName ?? '') !== 'ADMIN') {
+        if ($user && strtoupper($roleName ?? '') !== 'ADMINISTRADOR') {
             $isOwner = $order->user_id === $user->id ||
                        ($user->customer && $order->customer_id === $user->customer->id);
 
