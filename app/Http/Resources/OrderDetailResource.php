@@ -16,6 +16,7 @@ class OrderDetailResource extends JsonResource
                     'id'      => $this->product->id,
                     'code'    => $this->product->code,
                     'barcode' => $this->product->barcode,
+                    'location' => $this->product->location,
                     'name'    => $this->product->name,
                     'unit'    => $this->product->unit,
                 ];

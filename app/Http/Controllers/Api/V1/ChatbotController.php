@@ -23,6 +23,7 @@ class ChatbotController extends Controller
         $request->validate([
             'message'    => 'required|string|max:500',
             'session_id' => 'nullable|string|max:100',
+            'cart_items' => 'nullable|array',
         ]);
 
         $userMessage = trim($request->input('message'));
@@ -51,7 +52,15 @@ class ChatbotController extends Controller
         $session = Cache::get($cacheKey, [
             'history'             => [],
             'unresolved_attempts' => 0,
+            'quote_items'         => [],
+            'client_data'         => $customerProfile,
         ]);
+
+        // Sincronizar carrito enviado desde Vue 3 si tiene productos
+        $incomingCart = $request->input('cart_items', []);
+        if (!empty($incomingCart)) {
+            $session['quote_items'] = $incomingCart;
+        }
 
         // 2. Escudo Anti-Tokens: Respuesta instantánea para saludos puros (0 tokens)
         if (preg_match('/^(hola|buenos dias|buenas tardes|buenas noches|buenas|hey|que tal)[!.\s]*$/i', $userMessage)) {
@@ -94,6 +103,14 @@ class ChatbotController extends Controller
         $identityRule = $customerProfile
             ? "CLIENTE AUTENTICADO DETECTADO: Nombre='{$customerProfile['name']}', Documento='{$customerProfile['document_type']} {$customerProfile['document_number']}', Teléfono='{$customerProfile['phone']}'. REGLA DE IDENTIDAD: Antes de ejecutar 'generar_cotizacion_pdf', pregúntale si desea emitir la proforma a nombre de sus datos registrados ({$customerProfile['name']} - {$customerProfile['document_number']}) o si prefiere ingresar un nuevo RUC/DNI."
             : "CLIENTE VISITANTE (NO LOGUEADO): Antes de ejecutar 'generar_cotizacion_pdf', pídele su DNI (8 dígitos) o RUC (11 dígitos) y su teléfono para validar sus datos con ApisPeru.";
+        
+        $cartSummary = !empty($session['quote_items'])
+            ? "PRODUCTOS ACTUALES EN CARRITO/COTIZACIÓN DEL CLIENTE: " . json_encode($session['quote_items'], JSON_UNESCAPED_UNICODE)
+            : "CARRITO ACTUAL: Vacío (si el cliente pide cotizar sin haber elegido productos, primero búscalos y agrégalos).";
+
+        $confirmedClient = $session['client_data']
+            ? "DATOS DE CLIENTE EN SESIÓN: " . json_encode($session['client_data'], JSON_UNESCAPED_UNICODE)
+            : "DATOS DE CLIENTE: Aún no registrados.";
 
         $systemInstruction = "Eres 'ElectriBOT', asesor técnico-comercial de ELECTROREDES en Moquegua (Dirección: {$this->storeAddress}, WhatsApp: 933437116).
 
@@ -217,34 +234,41 @@ REGLAS ESTRICTAS:
 
         try {
             // Primera llamada a Gemini con rotación automática entre modelos
-            $data = $this->callGeminiWithFallback($apiKey, [
-                'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
-                'contents'          => $contents,
-                'tools'             => $tools,
-                'generationConfig'  => [
-                    'temperature'     => 0.2,
-                    'maxOutputTokens' => 550,
-                ]
-            ]);
+            $maxToolLoops = 2;
+            $botReply = '';
 
-            if (!$data) {
-                return $this->fallbackResponse($userMessage);
-            }
+            for ($step = 0; $step < $maxToolLoops; $step++) {
+                $data = $this->callGeminiWithFallback($apiKey, [
+                    'systemInstruction' => ['parts' => [['text' => $systemInstruction . "\n\n{$cartSummary}\n{$confirmedClient}"]]],
+                    'contents'          => $contents,
+                    'tools'             => $tools,
+                    'generationConfig'  => [
+                        'temperature'     => 0.2,
+                        'maxOutputTokens' => 550,
+                    ]
+                ]);
 
-            $candidate = $data['candidates'][0]['content'] ?? null;
-            $parts = $candidate['parts'] ?? [];
+                if (!$data) {
+                    return $this->fallbackResponse($userMessage);
+                }
 
-            // Buscar functionCall en cualquiera de las partes de la respuesta
-            $fnCall = null;
-            foreach ($parts as $p) {
-                if (isset($p['functionCall'])) {
-                    $fnCall = $p['functionCall'];
+                $candidate = $data['candidates'][0]['content'] ?? null;
+                $parts = $candidate['parts'] ?? [];
+
+                $fnCall = null;
+                foreach ($parts as $p) {
+                    if (isset($p['functionCall'])) {
+                        $fnCall = $p['functionCall'];
+                        break;
+                    }
+                }
+
+                // Si Gemini ya respondió con texto final sin pedir más herramientas, salimos del bucle
+                if (!$fnCall) {
+                    $botReply = collect($parts)->pluck('text')->filter()->implode("\n");
                     break;
                 }
-            }
 
-            // 6. Ejecutar la herramienta invocada por Gemini
-            if ($fnCall) {
                 $fnName = $fnCall['name'];
                 $args = $fnCall['args'] ?? [];
                 $fnResponsePayload = [];
@@ -256,48 +280,51 @@ REGLAS ESTRICTAS:
                             $args['marca'] ?? null,
                             $args['categoria'] ?? null
                         );
-
                         $searchWasEmpty = $foundProducts->isEmpty();
-
-                        // Payload ligero para Gemini (incluye 'id' para carrito/cotización, omite URLs largas)
                         $compactResults = $foundProducts->map(fn($p) => [
                             'id'               => (int) $p->id,
                             'codigo'           => $p->code,
                             'nombre'           => $p->name,
-                            'descripcion'      => $p->description,
                             'marca'            => $p->brand_name ?? 'Genérico',
-                            'categoria'        => $p->category_name ?? 'General',
                             'precio_soles'     => (float) $p->sale_price,
                             'unidad'           => $this->formatSunatUnit($p->unit),
                             'stock_disponible' => (float) $p->stock,
                         ])->values()->toArray();
 
                         $fnResponsePayload = [
-                            'resultados' => empty($compactResults)
-                                ? 'Sin coincidencias en el catálogo.'
-                                : $compactResults
+                            'resultados' => empty($compactResults) ? 'Sin coincidencias.' : $compactResults
                         ];
                         break;
 
                     case 'agregar_al_carrito':
                         $cartAction = $this->prepareCartItems($args['items'] ?? []);
-                        $fnResponsePayload = [
-                            'status'    => 'ok',
-                            'agregados' => $cartAction['items']
-                        ];
+                        if (!empty($cartAction['items'])) {
+                            $session['quote_items'] = $cartAction['items'];
+                        }
+                        $fnResponsePayload = ['status' => 'ok', 'agregados' => $cartAction['items']];
                         break;
 
                     case 'consultar_documento_apisperu':
-                        $fnResponsePayload = $this->queryApisPeru($args['numero_documento'] ?? '');
+                        $apiRes = $this->queryApisPeru($args['numero_documento'] ?? '');
+                        if (!empty($apiRes['success'])) {
+                            $session['client_data'] = [
+                                'name'            => $apiRes['nombre_completo'],
+                                'document_type'   => $apiRes['tipo'],
+                                'document_number' => $apiRes['documento'],
+                                'phone'           => $session['client_data']['phone'] ?? null,
+                            ];
+                        }
+                        $fnResponsePayload = $apiRes;
                         break;
 
                     case 'generar_cotizacion_pdf':
-                        $quoteData = $this->generateQuotePdf(
-                            $args['items'] ?? [],
-                            $args['cliente_nombre'] ?? ($customerProfile['name'] ?? 'Cliente General'),
-                            $args['cliente_documento'] ?? ($customerProfile['document_number'] ?? ''),
-                            $args['cliente_telefono'] ?? ($customerProfile['phone'] ?? '')
-                        );
+                        // Si Gemini no pasó items explícitos, usa los guardados en sesión/carrito
+                        $itemsToQuote = !empty($args['items']) ? $args['items'] : $session['quote_items'];
+                        $cName = $args['cliente_nombre'] ?? ($session['client_data']['name'] ?? 'Cliente General');
+                        $cDoc  = $args['cliente_documento'] ?? ($session['client_data']['document_number'] ?? '');
+                        $cTel  = $args['cliente_telefono'] ?? ($session['client_data']['phone'] ?? '');
+
+                        $quoteData = $this->generateQuotePdf($itemsToQuote, $cName, $cDoc, $cTel);
 
                         if ($quoteData) {
                             $quotePdfUrl = $quoteData['pdf_url'];
@@ -312,7 +339,7 @@ REGLAS ESTRICTAS:
                         } else {
                             $fnResponsePayload = [
                                 'status'  => 'error',
-                                'mensaje' => 'No se pudieron validar los productos solicitados para generar el PDF.'
+                                'mensaje' => 'No hay productos válidos en la cotización. Pide al cliente seleccionar al menos un producto.'
                             ];
                         }
                         break;
@@ -321,41 +348,32 @@ REGLAS ESTRICTAS:
                 $contents[] = $candidate;
                 $contents[] = [
                     'role'  => 'user',
-                    'parts' => [
-                        [
-                            'functionResponse' => [
-                                'name'     => $fnName,
-                                'response' => $fnResponsePayload
-                            ]
+                    'parts' => [[
+                        'functionResponse' => [
+                            'name'     => $fnName,
+                            'response' => $fnResponsePayload
                         ]
-                    ]
+                    ]]
                 ];
+            }
 
-                // Segunda llamada a Gemini con resultados reales (incluyendo 'tools' y modo NONE requerido por v1beta)
+            // Si tras 2 herramientas aún no hay texto redactado, pedir cierre final sin herramientas
+            if (empty($botReply)) {
                 $finalData = $this->callGeminiWithFallback($apiKey, [
                     'systemInstruction' => ['parts' => [['text' => $systemInstruction]]],
                     'contents'          => $contents,
                     'tools'             => $tools,
-                    'toolConfig'        => [
-                        'functionCallingConfig' => ['mode' => 'NONE']
-                    ],
-                    'generationConfig'  => [
-                        'temperature'     => 0.2,
-                        'maxOutputTokens' => 550,
-                    ]
+                    'toolConfig'        => ['functionCallingConfig' => ['mode' => 'NONE']],
+                    'generationConfig'  => ['temperature' => 0.2, 'maxOutputTokens' => 550]
                 ]);
-
-                if (!$finalData) {
-                    return $this->fallbackResponse($userMessage);
-                }
-
                 $finalParts = $finalData['candidates'][0]['content']['parts'] ?? [];
-                $botReply = collect($finalParts)->pluck('text')->filter()->implode("\n")
-                    ?: 'Operación procesada correctamente.';
-            } else {
-                $botReply = collect($parts)->pluck('text')->filter()->implode("\n")
-                    ?: '¿En qué producto o cotización puedo ayudarte?';
+                $botReply = collect($finalParts)->pluck('text')->filter()->implode("\n") ?: 'Listo, solicitud procesada.';
             }
+
+            // Ampliar ventana de historial a 10 mensajes (5 turnos completos)
+            $session['history'][] = ['role' => 'user', 'parts' => [['text' => $userMessage]]];
+            $session['history'][] = ['role' => 'model', 'parts' => [['text' => $botReply]]];
+            $session['history'] = array_slice($session['history'], -10);
 
             // 7. Actualizar contador de intentos y memoria de sesión
             if ($searchWasEmpty) {
@@ -454,30 +472,41 @@ REGLAS ESTRICTAS:
             'que', 'qué', 'cual', 'cuales', 'tienes', 'tienen', 'hay', 'vendes', 'venden',
             'muestrame', 'mostrar', 'ver', 'quiero', 'necesito', 'busco', 'precio', 'precios',
             'los', 'las', 'el', 'la', 'de', 'del', 'en', 'un', 'una', 'unos', 'unas', 'por', 'para',
-            'general', 'producto', 'productos', 'catalogo', 'todo', 'todos', 'tienda', 'articulos', 'disponibles', 'stock'
+            'general', 'producto', 'productos', 'catalogo', 'todo', 'todos', 'tienda', 'articulos',
+            'disponibles', 'stock', 'electrico', 'electricos', 'electrica', 'electricas', 'material', 'materiales'
         ];
 
-        $words = array_values(array_filter(
+        $rawWords = array_values(array_filter(
             preg_split('/\s+/', $cleanTerm),
             fn($w) => mb_strlen($w) >= 2 && !in_array($w, $stopAndGenericWords, true)
         ));
 
-        // Si el cliente hizo una pregunta general (qué productos tienes, catálogo, etc.)
+        // Normalizar plurales básicos en español (ej: "cables" -> "cable", "focos" -> "foco", "interruptores" -> "interruptor")
+        $words = array_map(function ($w) {
+            if (mb_strlen($w) > 4 && str_ends_with($w, 'es') && !str_ends_with($w, 'les')) {
+                return mb_substr($w, 0, -2);
+            }
+            if (mb_strlen($w) > 3 && str_ends_with($w, 's')) {
+                return mb_substr($w, 0, -1);
+            }
+            return $w;
+        }, $rawWords);
+
+        // Consulta general explícita
         if (empty($words) && empty($marca) && empty($categoria)) {
             return $this->baseProductQuery()
                 ->where('products.stock', '>', 0)
                 ->orderByDesc('products.id')
-                ->limit(5)
+                ->limit(4)
                 ->get();
         }
 
-        // Fase 1: Búsqueda estricta (todas las palabras + filtros de marca/categoría)
+        // Fase 1: Búsqueda estricta (todas las palabras clave + marca/categoría)
         $results = $this->runProductQuery($words, $marca, $categoria, strict: true);
 
-        // Fase 2: Si no hubo coincidencias, relajar filtros de categoría/marca y buscar por coincidencia parcial (OR)
-        if ($results->isEmpty() && (!empty($words) || !empty($marca) || !empty($categoria))) {
-            $fallbackWords = !empty($words) ? $words : array_filter([$marca, $categoria]);
-            $results = $this->runProductQuery($fallbackWords, null, null, strict: false);
+        // Fase 2: Solo relajar marca/categoría, pero exigiendo coincidencia en NOMBRE o CÓDIGO (no descripciones genéricas)
+        if ($results->isEmpty() && !empty($words)) {
+            $results = $this->runProductQuery($words, null, null, strict: false);
         }
 
         return $results;
@@ -512,12 +541,16 @@ REGLAS ESTRICTAS:
             $query->where(function ($q) use ($words, $strict) {
                 foreach ($words as $word) {
                     $method = $strict ? 'where' : 'orWhere';
-                    $q->{$method}(function ($sub) use ($word) {
+                    $q->{$method}(function ($sub) use ($word, $strict) {
                         $sub->where('products.name', 'LIKE', "%{$word}%")
-                            ->orWhere('products.description', 'LIKE', "%{$word}%")
                             ->orWhere('products.code', 'LIKE', "%{$word}%")
-                            ->orWhere('brands.name', 'LIKE', "%{$word}%")
                             ->orWhere('categories.name', 'LIKE', "%{$word}%");
+
+                        // Solo buscar dentro de la descripción larga en modo estricto
+                        if ($strict) {
+                            $sub->orWhere('products.description', 'LIKE', "%{$word}%")
+                                ->orWhere('brands.name', 'LIKE', "%{$word}%");
+                        }
                     });
                 }
             });
@@ -532,7 +565,7 @@ REGLAS ESTRICTAS:
         }
 
         return $query->orderByDesc('products.stock')
-            ->limit(5)
+            ->limit(4) // Máximo 4 tarjetas para mantener el chat limpio
             ->get();
     }
 

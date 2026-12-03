@@ -68,7 +68,11 @@ class OrderResource extends JsonResource
             'logistics_status'   => is_object($this->logistics_status)
                 ? ($this->logistics_status->value ?? $this->logistics_status)
                 : $this->logistics_status,
-            'delivery_proof_url' => $this->delivery_proof_path,
+            'delivery_proof_url' => $this->delivery_proof_path
+                ? (str_starts_with($this->delivery_proof_path, 'http')
+                    ? $this->delivery_proof_path
+                    : \Illuminate\Support\Facades\Storage::disk('s3')->url($this->delivery_proof_path))
+                : null,
             'delivered_at'       => $this->delivered_at?->format('Y-m-d H:i:s'),
         ];
     }
