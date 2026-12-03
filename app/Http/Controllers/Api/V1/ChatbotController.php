@@ -394,12 +394,7 @@ REGLAS ESTRICTAS:
                 $botReply = collect($finalParts)->pluck('text')->filter()->implode("\n") ?: 'Listo, solicitud procesada.';
             }
 
-            // Ampliar ventana de historial a 10 mensajes (5 turnos completos)
-            $session['history'][] = ['role' => 'user', 'parts' => [['text' => $userMessage]]];
-            $session['history'][] = ['role' => 'model', 'parts' => [['text' => $botReply]]];
-            $session['history'] = array_slice($session['history'], -10);
-
-            // 7. Actualizar contador de intentos y memoria de sesión
+            // 7. Actualizar contador de intentos y memoria de sesión (ventana de 10 mensajes)
             if ($searchWasEmpty) {
                 $session['unresolved_attempts'] += 1;
             } elseif ($foundProducts->isNotEmpty() || $cartAction || $quotePdfUrl) {
@@ -408,7 +403,7 @@ REGLAS ESTRICTAS:
 
             $session['history'][] = ['role' => 'user', 'parts' => [['text' => $userMessage]]];
             $session['history'][] = ['role' => 'model', 'parts' => [['text' => $botReply]]];
-            $session['history'] = array_slice($session['history'], -6);
+            $session['history'] = array_slice($session['history'], -10);
 
             Cache::put($cacheKey, $session, now()->addMinutes(30));
 
@@ -621,7 +616,7 @@ REGLAS ESTRICTAS:
     private function queryApisPeru(string $documento): array
     {
         $doc = preg_replace('/\D/', '', $documento);
-        $token = config('services.apisperu.token') ?: env('APISPERU_TOKEN');
+        $token = config('services.apisperu.token') ?: env('APISPERU_LOOKUP_TOKEN');
 
         if (empty($token)) {
             \Log::warning('ApisPeru: Token no configurado en .env');
