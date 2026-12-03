@@ -140,7 +140,8 @@ REGLAS ESTRICTAS:
 - Si la consulta es muy amplia (ej. 'necesito cable'), muestra las opciones halladas y haz 1 pregunta breve para precisar (calibre, medida o modelo).
 - Sé claro, amable y conciso (máximo 4 a 5 oraciones).
 - Si el cliente responde 'sí', 'confirmo', 'dale' o 'ok' cuando le ofreciste emitir la cotización con sus datos registrados, llama DIRECTAMENTE a `generar_cotizacion_pdf` usando los productos ya existentes en el carrito y sus datos registrados. NO vuelvas a llamar a `agregar_al_carrito` si los productos ya están en `PRODUCTOS ACTUALES EN CARRITO/COTIZACIÓN DEL CLIENTE`.
-- Formula preguntas directas de confirmación (ej: '¿Confirmas emitir la proforma a nombre de [Nombre] ([DNI/RUC])? Responde SÍ para generarla o escribe otro RUC/DNI.').";
+- Formula preguntas directas de confirmación (ej: '¿Confirmas emitir la proforma a nombre de [Nombre] ([DNI/RUC])? Responde SÍ para generarla o escribe otro RUC/DNI.').
+- Cuando consulten por métodos de pago en ELECTROREDES, aclara que los pagos en la web se realizan mediante la pasarela de Mercado Pago (tarjetas, Yape y opciones disponibles en la pasarela), mientras que en tienda se acepta transferencia bancaria a cuentas oficiales, Yape y efectivo en Asoc. 8 de diciembre Mz-H1 Lt-8, San Antonio, Moquegua.";
 
         // 5. Declaración de Herramientas (Function Calling)
         $tools = [
