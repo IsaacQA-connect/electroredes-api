@@ -159,12 +159,14 @@ Route::prefix('v1')->group(function () {
         Route::apiResource('suppliers', SupplierController::class);
 
         // Control de Cajas
-        Route::get('/cash-registers', [CashRegisterController::class, 'index']);
-        Route::get('/cash-registers/{cashRegister}', [CashRegisterController::class, 'show']);
-        Route::get('cash-registers/current', [CashRegisterController::class, 'current']);
-        Route::post('cash-registers/open', [CashRegisterController::class, 'open']);
-        Route::post('cash-registers/{cashRegister}/close', [CashRegisterController::class, 'close']);
-        Route::post('cash-registers/{cashRegister}/movements', [CashRegisterController::class, 'addMovement']);
+        Route::prefix('cash-registers')->group(function () {
+            Route::get('/', [CashRegisterController::class, 'index']);
+            Route::get('/current', [CashRegisterController::class, 'current']);
+            Route::post('/open', [CashRegisterController::class, 'open']);
+            Route::get('/{cashRegister}', [CashRegisterController::class, 'show']);
+            Route::post('/{cashRegister}/close', [CashRegisterController::class, 'close']);
+            Route::post('/{cashRegister}/movements', [CashRegisterController::class, 'addMovement']);
+        });
 
         // Pasarela de Pagos
         Route::post('payments/create-preference', [PaymentController::class, 'createPreference']);
