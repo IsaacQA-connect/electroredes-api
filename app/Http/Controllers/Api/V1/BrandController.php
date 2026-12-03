@@ -8,22 +8,45 @@ use Illuminate\Http\Request;
 
 class BrandController extends Controller
 {
-    // GET /api/brands
-    public function index()
+    // GET /api/v1/brands
+    public function index(Request $request)
     {
-        $brands = Brand::where('status', true)->orderBy('name')->get();
-        return response()->json(['data' => $brands]);
+        $query = Brand::query()->orderBy('name');
+
+        if (!$request->boolean('all') && !$request->boolean('include_inactive')) {
+            $query->where('status', true);
+        }
+
+        return response()->json(['data' => $query->get()]);
     }
 
-    // POST /api/brands (Creación rápida desde el modal)
+    // POST /api/v1/brands
     public function store(Request $request)
     {
         $validated = $request->validate([
-            'name' => 'required|string|max:100|unique:brands,name'
+            'name'        => 'required|string|max:100|unique:brands,name',
+            'description' => 'nullable|string',
         ]);
 
-        $brand = Brand::create($validated);
+        $brand = Brand::create([
+            'name'        => $validated['name'],
+            'description' => $validated['description'] ?? null,
+            'status'      => true,
+        ]);
 
         return response()->json(['data' => $brand], 201);
+    }
+
+    // PATCH /api/v1/brands/{brand}/status
+    public function toggleStatus(Brand $brand)
+    {
+        $brand->update([
+            'status' => !$brand->status,
+        ]);
+
+        return response()->json([
+            'message' => 'Estado de la marca actualizado correctamente.',
+            'data'    => $brand->fresh(),
+        ]);
     }
 }
