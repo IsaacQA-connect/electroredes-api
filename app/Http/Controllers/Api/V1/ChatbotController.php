@@ -618,45 +618,60 @@ REGLAS ESTRICTAS:
         return ['type' => 'ADD_TO_CART', 'items' => $resolved];
     }
 
-    private function queryApisPeru(string $docNumber): array
+    private function queryApisPeru(string $documento): array
     {
-        $doc = preg_replace('/\D/', '', $docNumber);
-        $token = config('services.apisperu.token') ?? env('APISPERU_TOKEN');
+        $doc = preg_replace('/\D/', '', $documento);
+        $token = config('services.apisperu.token') ?: env('APISPERU_TOKEN');
 
-        if (!$token) {
-            return ['success' => false, 'mensaje' => 'Token ApisPeru no configurado en el servidor.'];
+        if (empty($token)) {
+            \Log::warning('ApisPeru: Token no configurado en .env');
+            return ['success' => false, 'mensaje' => 'Token de ApisPeru no configurado.'];
+        }
+
+        if (strlen($doc) === 8) {
+            $tipo = 'DNI';
+            $url = "https://dniruc.apisperu.com/api/v1/dni/{$doc}?token={$token}";
+        } elseif (strlen($doc) === 11) {
+            $tipo = 'RUC';
+            $url = "https://dniruc.apisperu.com/api/v1/ruc/{$doc}?token={$token}";
+        } else {
+            return ['success' => false, 'mensaje' => 'El documento debe tener 8 dígitos (DNI) u 11 dígitos (RUC).'];
         }
 
         try {
-            if (strlen($doc) === 8) {
-                $res = Http::timeout(10)->get("https://dniruc.apisperu.com/api/v1/dni/{$doc}?token={$token}");
-                if ($res->successful() && ($res->json('success') ?? true) && $res->json('nombres')) {
-                    $fullName = trim("{$res->json('nombres')} {$res->json('apellidoPaterno')} {$res->json('apellidoMaterno')}");
-                    return [
-                        'success'         => true,
-                        'tipo'            => 'DNI',
-                        'documento'       => $doc,
-                        'nombre_completo' => $fullName
-                    ];
-                }
-            } elseif (strlen($doc) === 11) {
-                $res = Http::timeout(10)->get("https://dniruc.apisperu.com/api/v1/ruc/{$doc}?token={$token}");
-                if ($res->successful() && $res->json('razonSocial')) {
-                    return [
-                        'success'         => true,
-                        'tipo'            => 'RUC',
-                        'documento'       => $doc,
-                        'nombre_completo' => $res->json('razonSocial'),
-                        'estado'          => $res->json('estado'),
-                        'condicion'       => $res->json('condicion'),
-                    ];
-                }
-            }
-        } catch (Throwable $e) {
-            Log::error('ApisPeru Error: ' . $e->getMessage());
-        }
+            $response = \Illuminate\Support\Facades\Http::timeout(10)->get($url);
 
-        return ['success' => false, 'mensaje' => 'No se pudo validar el documento en SUNAT/RENIEC. Solicita el nombre manualmente.'];
+            if (!$response->successful()) {
+                \Log::warning("ApisPeru HTTP {$response->status()} para {$tipo} {$doc}: " . $response->body());
+                return ['success' => false, 'mensaje' => 'No se pudo conectar con SUNAT/RENIEC en este momento.'];
+            }
+
+            $data = $response->json();
+
+            if ($tipo === 'DNI') {
+                $nombre = trim(($data['nombres'] ?? '') . ' ' . ($data['apellidoPaterno'] ?? '') . ' ' . ($data['apellidoMaterno'] ?? ''));
+            } else {
+                $nombre = trim($data['razonSocial'] ?? $data['nombre_o_razon_social'] ?? '');
+            }
+
+            if (empty($nombre)) {
+                \Log::warning("ApisPeru sin nombre para {$tipo} {$doc}: " . json_encode($data));
+                return ['success' => false, 'mensaje' => 'Documento no encontrado en padrón.'];
+            }
+
+            return [
+                'success'         => true,
+                'tipo'            => $tipo,
+                'documento'       => $doc,
+                'nombre_completo' => $nombre,
+                'estado'          => $data['estado'] ?? 'ACTIVO',
+                'condicion'       => $data['condicion'] ?? 'HABIDO',
+                'direccion'       => $data['direccion'] ?? '',
+            ];
+        } catch (\Throwable $e) {
+            \Log::error("ApisPeru Exception para {$tipo} {$doc}: " . $e->getMessage());
+            return ['success' => false, 'mensaje' => 'Tiempo de espera agotado al consultar documento.'];
+        }
     }
 
     private function generateQuotePdf(array $items, string $clientName, string $clientDoc, string $clientPhone): ?array
