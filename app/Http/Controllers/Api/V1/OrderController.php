@@ -57,6 +57,9 @@ class OrderController extends Controller
                 'document_number',
                 'customer_name',
                 'business_name',
+                'delivery_type',
+                'shipping_address',
+                'contact_phone',
             ])
         );
 

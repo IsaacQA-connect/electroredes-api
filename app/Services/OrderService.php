@@ -72,10 +72,32 @@ class OrderService
 
             $total = $subtotal - $discount;
 
+            $channel = strtoupper((string) ($data['channel'] ?? 'WEB'));
+            $notes = (string) ($data['notes'] ?? '');
+            $rawDeliveryType = strtoupper(trim((string) ($data['delivery_type'] ?? '')));
+
+            if (in_array($rawDeliveryType, ['PICKUP', 'STORE_PICKUP', 'TIENDA', 'RECOJO'], true)) {
+                $deliveryType = 'PICKUP';
+            } elseif ($rawDeliveryType === 'DELIVERY') {
+                $deliveryType = 'DELIVERY';
+            } elseif ($channel === 'POS') {
+                $deliveryType = 'PICKUP';
+            } elseif (str_contains(mb_strtolower($notes), 'recojo en tienda') || str_contains(mb_strtolower($notes), 'recojo')) {
+                $deliveryType = 'PICKUP';
+            } else {
+                $deliveryType = 'DELIVERY';
+            }
+
+            $logisticsStatus = $channel === 'POS' ? 'DELIVERED' : 'PREPARING';
+            $deliveredAt = $logisticsStatus === 'DELIVERED' ? now() : null;
+
             $order = Order::create([
                 'customer_id' => $data['customer_id'] ?? null,
                 'user_id' => $user->id,
                 'channel' => $data['channel'],
+                'delivery_type'    => $deliveryType,
+                'logistics_status' => $logisticsStatus,
+                'delivered_at'     => $deliveredAt,
                 'invoice_type'    => $data['invoice_type'] ?? null,
                 'document_type'   => $data['document_type'] ?? null,
                 'document_number' => $data['document_number'] ?? null,
