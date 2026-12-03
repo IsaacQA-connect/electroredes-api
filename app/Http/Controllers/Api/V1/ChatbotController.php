@@ -138,7 +138,9 @@ REGLAS ESTRICTAS:
 - Usa SIEMPRE 'buscar_productos_catalogo' cuando pregunten por productos, marcas, precios o stock. Jamás inventes precios, IDs ni existencias.
 - Revisa el campo 'stock_disponible' antes de confirmar disponibilidad: si es 0, indica que actualmente está agotado pero puede consultarse reposición por WhatsApp.
 - Si la consulta es muy amplia (ej. 'necesito cable'), muestra las opciones halladas y haz 1 pregunta breve para precisar (calibre, medida o modelo).
-- Sé claro, amable y conciso (máximo 4 a 5 oraciones).";
+- Sé claro, amable y conciso (máximo 4 a 5 oraciones).
+- Si el cliente responde 'sí', 'confirmo', 'dale' o 'ok' cuando le ofreciste emitir la cotización con sus datos registrados, llama DIRECTAMENTE a `generar_cotizacion_pdf` usando los productos ya existentes en el carrito y sus datos registrados. NO vuelvas a llamar a `agregar_al_carrito` si los productos ya están en `PRODUCTOS ACTUALES EN CARRITO/COTIZACIÓN DEL CLIENTE`.
+- Formula preguntas directas de confirmación (ej: '¿Confirmas emitir la proforma a nombre de [Nombre] ([DNI/RUC])? Responde SÍ para generarla o escribe otro RUC/DNI.').";
 
         // 5. Declaración de Herramientas (Function Calling)
         $tools = [
@@ -308,10 +310,22 @@ REGLAS ESTRICTAS:
 
                     case 'agregar_al_carrito':
                         $cartAction = $this->prepareCartItems($args['items'] ?? []);
-                        if (!empty($cartAction['items'])) {
-                            $session['quote_items'] = $cartAction['items'];
+                        // Si ya teníamos exactamente los mismos productos en carrito, no volver a enviarlos como nueva acción al frontend
+                        $existingIds = collect($session['quote_items'])->pluck('product_id')->sort()->values()->all();
+                        $newIds = collect($cartAction['items'] ?? [])->pluck('product_id')->sort()->values()->all();
+
+                        if (!empty($existingIds) && $existingIds === $newIds) {
+                            $cartAction = null; // Evita que Vue sume dos veces al carrito
+                            $fnResponsePayload = [
+                                'status'  => 'ya_en_carrito',
+                                'mensaje' => 'Los productos ya estaban agregados en el carrito del cliente. Procede con la cotización.'
+                            ];
+                        } else {
+                            if (!empty($cartAction['items'])) {
+                                $session['quote_items'] = $cartAction['items'];
+                            }
+                            $fnResponsePayload = ['status' => 'ok', 'agregados' => $cartAction['items'] ?? []];
                         }
-                        $fnResponsePayload = ['status' => 'ok', 'agregados' => $cartAction['items']];
                         break;
 
                     case 'consultar_documento_apisperu':
