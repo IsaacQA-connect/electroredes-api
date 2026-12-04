@@ -110,6 +110,7 @@ class StoreProductRequest extends FormRequest
                 'url',
                 'max:500',
             ],
+            'location' => ['nullable', 'string', 'max:255'],
         ];
     }
 }

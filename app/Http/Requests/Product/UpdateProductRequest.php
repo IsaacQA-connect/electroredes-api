@@ -89,6 +89,7 @@ class UpdateProductRequest extends FormRequest
                 'sometimes',
                 'boolean',
             ],
+            'location' => ['nullable', 'string', 'max:255']
         ];
     }
 }
