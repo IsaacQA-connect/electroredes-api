@@ -136,8 +136,8 @@ Route::prefix('v1')->group(function () {
         Route::get('inventory/movements/{movement}', [InventoryController::class, 'showMovement']);
         Route::post('inventory/initial-stock', [InventoryController::class, 'initialStock']);
         Route::get('inventory/valuation', [InventoryController::class, 'valuation']);
-        Route::post('inventory/adjustments/entry', [InventoryController::class, 'adjustmentEntry']);
-        Route::post('inventory/adjustments/exit', [InventoryController::class, 'adjustmentExit']);
+        Route::post('inventory/adjustment/entry', [InventoryController::class, 'adjustmentEntry']);
+        Route::post('inventory/adjustment/exit', [InventoryController::class, 'adjustmentExit']);
         Route::get('inventory/kardex/{product}', [InventoryController::class, 'kardex']);
 
         // Pedidos y Devoluciones
